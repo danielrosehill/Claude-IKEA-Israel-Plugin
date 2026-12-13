@@ -68,9 +68,10 @@ python3 scripts/ikea_il.py probe
 | `/ikea-israel:ikea-find <need>` | Search by Hebrew or English, return article numbers and ILS prices |
 | `/ikea-israel:ikea-stock <article>` | Unit counts across all five branches, plus restock dates |
 | `/ikea-israel:ikea-where <article> <branch>` | Aisle and bin, or full-serve counter, plus quantity |
+| `/ikea-israel:ikea-list <items> <branch>` | Printable shopping list (Typst/PDF): article numbers, prices, confirmed stock, aisle-bin, restock dates |
 
 Skills: `ikea-il-route`, `ikea-il-search`, `ikea-il-branch-stock`,
-`ikea-il-warehouse-location`, `ikea-il-pdp-read`.
+`ikea-il-warehouse-location`, `ikea-il-pdp-read`, `ikea-il-shopping-list`.
 
 ## Scripts
 
@@ -82,6 +83,7 @@ python3 scripts/ikea_il.py search 602.056.64           # dotted form works too
 python3 scripts/ikea_il.py stock 602.056.64 00263850   # up to 50 articles per call
 python3 scripts/ikea_il.py stock 00263850 --in-stock-only
 python3 scripts/ikea_il.py locate 00263850 נתניה       # one article, one branch
+python3 scripts/ikea_list.py build list.csv --store 613 --pdf   # printable list
 ```
 
 Python 3 standard library only. No dependencies. Everything prints JSON;
