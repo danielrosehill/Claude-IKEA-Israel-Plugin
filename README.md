@@ -68,10 +68,14 @@ python3 scripts/ikea_il.py probe
 | `/ikea-israel:ikea-find <need>` | Search by Hebrew or English, return article numbers and ILS prices |
 | `/ikea-israel:ikea-stock <article>` | Unit counts across all five branches, plus restock dates |
 | `/ikea-israel:ikea-where <article> <branch>` | Aisle and bin, or full-serve counter, plus quantity |
+| `/ikea-israel:ikea-hours [branch] [date]` | Open now? The week's hours, restaurant hours, and a holiday warning |
 | `/ikea-israel:ikea-list <items> <branch>` | Printable shopping list (Typst/PDF): article numbers, prices, confirmed stock, aisle-bin, restock dates |
 
 Skills: `ikea-il-route`, `ikea-il-search`, `ikea-il-branch-stock`,
-`ikea-il-warehouse-location`, `ikea-il-pdp-read`, `ikea-il-shopping-list`.
+`ikea-il-warehouse-location`, `ikea-il-pdp-read`, `ikea-il-shopping-list`, `ikea-il-hours`.
+
+English and Hebrew both work everywhere. Search accepts either language, and every result carries `label_en`
+(IKEA's own English description, taken from the product URL) and `label_he` (as on the shelf label).
 
 ## Scripts
 
@@ -83,6 +87,7 @@ python3 scripts/ikea_il.py search 602.056.64           # dotted form works too
 python3 scripts/ikea_il.py stock 602.056.64 00263850   # up to 50 articles per call
 python3 scripts/ikea_il.py stock 00263850 --in-stock-only
 python3 scripts/ikea_il.py locate 00263850 נתניה       # one article, one branch
+python3 scripts/ikea_il.py hours 613                   # open now? week, holidays
 python3 scripts/ikea_list.py build list.csv --store 613 --pdf   # printable list
 ```
 

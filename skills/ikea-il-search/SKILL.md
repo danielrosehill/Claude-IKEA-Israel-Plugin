@@ -16,6 +16,23 @@ python3 scripts/ikea_il.py search 602.056.64     # dotted or plain, both resolve
 
 No auth, no session. `--size 200` works.
 
+## English and Hebrew
+
+IKEA Israel has only a Hebrew site, but the search **accepts English** too: range names (`LACK`,
+`HULTARP`), English nouns (`wall shelf`, `rail`) and Hebrew (`מדף קיר`, `מוט תלייה`) all work.
+They return different rankings, so when a search in one language comes back thin, run it in the other before
+saying something doesn't exist.
+
+Every result carries two labels:
+
+- `label_en`: the range plus IKEA's own English description, taken from the product URL slug
+  (`/p/lack-wall-shelf-white-90282180/` → "LACK wall shelf white, 110x26 cm"). This is IKEA's
+  wording, not a translation. Use it when talking to an English speaker.
+- `label_he`: the range plus the Hebrew type and measure, as printed on the shelf label and the receipt.
+  Use it in the shop and with staff.
+
+Give both when the person will shop in the branch. The article number is the same in both languages.
+
 ## Reading the result
 
 `name` is the range (`METOD`, `BILLY`) and identifies nothing on its own.

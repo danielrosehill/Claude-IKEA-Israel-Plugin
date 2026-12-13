@@ -13,6 +13,7 @@ truth. See reference/api-surface.md for why that matters here.
 """
 
 import argparse
+import datetime
 import json
 import os
 import re
@@ -89,6 +90,35 @@ def normalise_item_no(raw):
     return digits.zfill(8)
 
 
+# ------------------------------------------------------------------- bilingual
+
+_FOLD = str.maketrans({"ä": "ae", "å": "a", "ö": "oe", "é": "e", "ü": "ue", "ø": "oe", "æ": "ae"})
+
+
+def english_from_url(url, range_name):
+    """IKEA Israel has no English site, but every product URL carries IKEA's
+    English description: /p/lack-wall-shelf-white-90282180/ -> 'wall shelf, white'.
+    Strip the article number and the range-name tokens; what's left is English."""
+    m = re.search(r"/p/([a-z0-9-]+?)-s?\d{8}/?$", url or "")
+    if not m:
+        return None
+    tokens = m.group(1).split("-")
+    rng = re.sub(r"[^a-z0-9]+", " ", (range_name or "").lower().translate(_FOLD)).split()
+    while tokens and rng and tokens[0] == rng[0]:
+        tokens.pop(0)
+        rng.pop(0)
+    return " ".join(tokens) or None
+
+
+def labels(name, type_name, measure, url):
+    measure = strip_bidi(measure or "").strip()
+    en = english_from_url(url, name)
+    return {
+        "label_en": " ".join(x for x in [name, en] if x) + ((", " + measure.replace('ס"מ', "cm")) if measure else ""),
+        "label_he": " ".join(x for x in [name, type_name, measure] if x),
+    }
+
+
 # --------------------------------------------------------------------- stores
 
 def load_stores():
@@ -107,10 +137,14 @@ def load_stores():
             "cash_and_carry": s.get("cashAndCarry"),
             "classification": (s.get("buClassification") or {}).get("code"),
             "url": s.get("storePageUrl"),
-            # hours.normal is published but empty for every IL store. The real
-            # hours are Hebrew prose in extras.normal[0].body.
+            # hours.normal was empty for every IL store when first mapped
+            # (2026-09-17) and populated by 2026-12-13. Read both; trust neither alone.
             "hours_structured": (s.get("hours") or {}).get("normal") or [],
+            "hours_exceptions": (s.get("hours") or {}).get("exceptions") or [],
+            "hours_closed": (s.get("hours") or {}).get("closed") or [],
             "hours_text": [e.get("body") for e in (s.get("extras") or {}).get("normal", [])],
+            "hours_services": {k: [e.get("body") for e in v] for k, v in (s.get("extras") or {}).items()
+                               if k != "normal" and v},
         }
     return out
 
@@ -148,6 +182,7 @@ def cmd_search(args):
             "currency": (p.get("salesPrice") or {}).get("currencyCode"),
             "online_sellable": p.get("onlineSellable"),
             "url": p.get("pipUrl"),
+            **labels(p.get("name"), p.get("typeName"), p.get("itemMeasureReferenceText"), p.get("pipUrl")),
         })
     print(json.dumps({"query": args.query, "returned": len(rows), "results": rows},
                      ensure_ascii=False, indent=1))
@@ -279,6 +314,80 @@ def cmd_locate(args):
     print(json.dumps(out, ensure_ascii=False, indent=1))
 
 
+# ---------------------------------------------------------------------- hours
+
+DAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+DAY_HE = {"SUN": "ראשון", "MON": "שני", "TUE": "שלישי", "WED": "רביעי", "THU": "חמישי", "FRI": "שישי", "SAT": "שבת"}
+
+
+def israel_now():
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.datetime.now(ZoneInfo("Asia/Jerusalem"))
+    except Exception:
+        return datetime.datetime.utcnow() + datetime.timedelta(hours=2)
+
+
+def holidays_between(start, end):
+    """Israeli major holidays from Hebcal (public, no key). Best effort: an
+    empty list on failure is reported as 'unchecked', never as 'no holidays'."""
+    url = ("https://www.hebcal.com/hebcal?v=1&cfg=json&maj=on&min=off&mod=off&nx=off&ss=off&mf=off"
+           "&c=off&i=on&start=%s&end=%s" % (start.isoformat(), end.isoformat()))
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url), timeout=15) as r:
+            items = json.loads(r.read().decode("utf-8")).get("items", [])
+        return [{"date": i["date"][:10], "title": i.get("title"), "hebrew": i.get("hebrew"),
+                 "yomtov": bool(i.get("yomtov"))} for i in items], True
+    except Exception:
+        return [], False
+
+
+def cmd_hours(args):
+    stores = load_stores()
+    if args.store:
+        picked = [m for c, m in stores.items()
+                  if args.store in (c, m["display_name"], m["display_name_long"], m["city"])]
+        if not picked:
+            fail("UNKNOWN_STORE", "No IL store matches %r." % args.store,
+                 known=[{"code": c, "name": m["display_name"]} for c, m in stores.items()])
+    else:
+        picked = list(stores.values())
+    now = israel_now()
+    day = datetime.date.fromisoformat(args.date) if args.date else now.date()
+    hol, hol_checked = holidays_between(day, day + datetime.timedelta(days=7))
+    out = []
+    for m in picked:
+        week = {h["day"]: (h["open"], h["close"]) for h in m["hours_structured"]}
+        dname = DAYS[day.weekday()]
+        exc = [e for e in m["hours_exceptions"] if str(e.get("date", "")).startswith(day.isoformat())]
+        closed = [c for c in m["hours_closed"] if day.isoformat() in json.dumps(c)]
+        hours_today = week.get(dname)
+        status = "CLOSED" if (closed or not hours_today) else "OPEN_DAY"
+        if exc:
+            status = "EXCEPTION"
+        open_now = None
+        if status == "OPEN_DAY" and not args.date:
+            t = now.strftime("%H:%M")
+            open_now = hours_today[0] <= t < hours_today[1]
+        out.append({
+            "store_code": m["id"], "store_name": m["display_name"], "city": m["city"],
+            "date": day.isoformat(), "day": dname, "day_he": DAY_HE[dname],
+            "status": status, "open": hours_today[0] if hours_today else None,
+            "close": hours_today[1] if hours_today else None,
+            "open_now": open_now, "exceptions_today": exc, "closed_dates_today": closed,
+            "week": [{"day": d, "day_he": DAY_HE[d], "open": week[d][0], "close": week[d][1]} if d in week
+                     else {"day": d, "day_he": DAY_HE[d], "closed": True} for d in ["SUN"] + DAYS[:6]],
+            "services": m["hours_services"],
+        })
+    print(json.dumps({
+        "checked_at": now.strftime("%Y-%m-%d %H:%M"), "timezone": "Asia/Jerusalem",
+        "holidays_next_7_days": hol, "holidays_checked": hol_checked,
+        "warning": None if not any(h["yomtov"] for h in hol) else
+        "A yom tov falls in the next 7 days. IKEA Israel closes on chag and erev-chag hours are short; "
+        "the feed's exceptions list is often empty until shortly before. Confirm on the store page.",
+        "stores": out}, ensure_ascii=False, indent=1))
+
+
 def cmd_probe(args):
     """Cheapest possible proof that each of the three routes still answers."""
     result = {}
@@ -315,6 +424,10 @@ def main():
 
     sub.add_parser("probe", help="prove all three routes answer").set_defaults(fn=cmd_probe)
     sub.add_parser("stores", help="the IL store roster").set_defaults(fn=cmd_stores)
+    p = sub.add_parser("hours", help="opening hours: today, open now, the week, holiday warning")
+    p.add_argument("store", nargs="?", help="code, Hebrew name or city; omit for all five")
+    p.add_argument("--date", help="YYYY-MM-DD instead of today")
+    p.set_defaults(fn=cmd_hours)
 
     p = sub.add_parser("search", help="find articles by name, Hebrew or article number")
     p.add_argument("query")

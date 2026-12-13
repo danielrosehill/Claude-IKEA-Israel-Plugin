@@ -22,6 +22,9 @@ item,qty,note
 60383519,2,LACK wall shelf, oak effect
 ```
 
+Optional column `substitute_for`: the article number of the first choice that this line replaces.
+Substitutes print in their own table, aren't added to the total, and don't count as problems.
+
 `note` is free text and is printed under the item. Use it for *why* (room, purpose),
 so the list still makes sense in the shop.
 
@@ -44,11 +47,22 @@ python3 scripts/ikea_list.py build list.csv --store 613 --title "Living-room rai
 
 | Column | Source | Notes |
 |---|---|---|
-| Item | search card `name` + `typeName` + measure | The Hebrew type and measure are on a second line, right-to-left |
+| Item | `label_en` (bold), then the Hebrew type and measure on a second line, right-to-left | English from IKEA's URL slug, Hebrew from the site, so it works for both readers |
 | Article | `itemNo` | This is what the checkout and the warehouse use |
 | Unit / Line | `salesPrice.numeral` | ILS incl. VAT, the regular price; Family/sale prices aren't applied |
 | Aisle-bin | availability `salesLocations` | "Market hall" or "Full-serve counter" if the item isn't picked from the self-serve warehouse |
 | Stock | branch `quantity` vs the quantity wanted | `✓` enough, `⚠` fewer than wanted, `✗` none, `?` no row for this branch. A restock window is shown when IKEA publishes one |
+
+For any line that isn't `OK`, the Stock column also lists the other branches holding it (English names, highest count first),
+and the JSON has `other_branches`.
+
+## Substitutions
+
+When a first choice is short at the branch, look for a substitute before giving up:
+1. The same article in another colour or finish (e.g. LACK oak effect → LACK white): `ikea-il-search` on the range name.
+2. The nearest equivalent in another range, with the same job and similar dimensions (HULTARP 80 → KUNGSFORS 80).
+3. Another branch (`other_branches`), if the drive is acceptable.
+Add 1-2 as `substitute_for` lines and rebuild, so the printed list carries both.
 
 Stock is per branch, and the timestamp can be a day old (`stock_updated` in the JSON).
 Say that on the list (the template already does) and never promise it will still be on the shelf.

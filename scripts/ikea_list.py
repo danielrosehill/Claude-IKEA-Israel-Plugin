@@ -31,19 +31,26 @@ def read_items(path):
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
         for r in data:
-            rows.append({"item": str(r["item"]), "qty": int(r.get("qty", 1)), "note": r.get("note", "")})
+            rows.append({"item": str(r["item"]), "qty": int(r.get("qty", 1)), "note": r.get("note", ""),
+                         "substitute_for": str(r.get("substitute_for") or "")})
     else:
         with open(path, encoding="utf-8") as f:
             for r in csv.DictReader(f):
                 if not (r.get("item") or "").strip():
                     continue
                 rows.append({"item": r["item"].strip(), "qty": int(r.get("qty") or 1),
-                             "note": (r.get("note") or "").strip()})
+                             "note": (r.get("note") or "").strip(),
+                             "substitute_for": (r.get("substitute_for") or "").strip()})
     for r in rows:
         r["item_no"] = ik.normalise_item_no(r["item"])
+        r["substitute_for"] = ik.normalise_item_no(r["substitute_for"]) if r.get("substitute_for") else None
         if not r["item_no"]:
             ik.fail("BAD_ITEM", "Cannot parse an article number from %r" % r["item"])
     return rows
+
+
+# English names for the five branches, so mixed-direction lines stay readable on paper.
+STORE_EN = {"206": "Netanya", "217": "Rishon LeZion", "318": "Kiryat Ata", "531": "Beer Sheva", "613": "Eshtaol"}
 
 
 def lookup_product(item_no):
@@ -63,6 +70,7 @@ def lookup_product(item_no):
                 "measure": ik.strip_bidi(p.get("itemMeasureReferenceText") or ""),
                 "price": (p.get("salesPrice") or {}).get("numeral"),
                 "url": p.get("pipUrl"),
+                **ik.labels(p.get("name"), p.get("typeName"), p.get("itemMeasureReferenceText"), p.get("pipUrl")),
             }
     return None
 
@@ -84,10 +92,17 @@ def build(args):
     item_nos = list(dict.fromkeys(r["item_no"] for r in rows))
     avail = {}
     locs = {}
+    elsewhere = {}
     for i in range(0, len(item_nos), ik.MAX_ITEMS):
         data = ik.fetch_availability(item_nos[i:i + ik.MAX_ITEMS])
         for a in data.get("availabilities") or []:
-            if a["classUnitKey"]["classUnitCode"] != code:
+            cu = a["classUnitKey"]["classUnitCode"]
+            if cu != code:
+                q = ((((a.get("buyingOption") or {}).get("cashCarry")) or {}).get("availability") or {}).get("quantity")
+                if cu in stores and q:
+                    elsewhere.setdefault(a["itemKey"]["itemNo"], []).append(
+                        {"store": STORE_EN.get(cu, stores[cu]["display_name"]), "store_he": stores[cu]["display_name"],
+                         "code": cu, "quantity": q})
                 continue
             av = (((a.get("buyingOption") or {}).get("cashCarry")) or {}).get("availability") or {}
             avail[a["itemKey"]["itemNo"]] = {
@@ -118,7 +133,7 @@ def build(args):
             status = "SHORT"
         else:
             status = "OUT"
-        if status != "OK":
+        if status != "OK" and not r.get("substitute_for"):
             problems.append(r["item_no"])
         loc = locs.get(r["item_no"], [])
         loc_txt = ", ".join(
@@ -127,7 +142,7 @@ def build(args):
             for l in loc) or "market hall / ask"
         price = prod.get("price")
         line_total = round(price * r["qty"], 2) if price is not None else None
-        if line_total is not None:
+        if line_total is not None and not r.get("substitute_for"):
             total += line_total
         restock = ""
         if a.get("restocks"):
@@ -137,6 +152,9 @@ def build(args):
             "item_no": r["item_no"],
             "dotted": "%s.%s.%s" % (r["item_no"][:3], r["item_no"][3:6], r["item_no"][6:]),
             "name": prod.get("name"), "type_name": prod.get("type_name"), "measure": prod.get("measure"),
+            "label_en": prod.get("label_en"), "label_he": prod.get("label_he"),
+            "substitute_for": r.get("substitute_for"),
+            "other_branches": sorted(elsewhere.get(r["item_no"], []), key=lambda e: -e["quantity"]),
             "qty": r["qty"], "unit_price": price, "line_total": line_total,
             "store_qty": qty_store, "status": status, "location": loc_txt, "restock": restock,
             "stock_updated": a.get("updated"), "note": r["note"], "url": prod.get("url"),
@@ -176,39 +194,57 @@ def esc(s):
 STATUS = {"OK": "✓ in stock", "SHORT": "⚠ short", "OUT": "✗ out", "NO_DATA": "? no data"}
 
 
-def to_typst(d):
-    rows = []
-    for l in d["lines"]:
-        he = " ".join(x for x in [l["type_name"], l["measure"]] if x)
-        label_typ = "*%s*" % esc(l["name"] or "") + (("\\ #text(dir: rtl)[%s]" % esc(he)) if he else "")
-        stock = "%s (%s)" % (STATUS[l["status"]], l["store_qty"] if l["store_qty"] is not None else "–")
-        if l["restock"]:
-            stock += " · restock " + l["restock"]
-        rows.append("[☐], [%s], [%s], [%d], [%s], [%s], [%s], [%s]," % (
-            label_typ + (("\\ #text(size: 7pt, fill: gray)[%s]" % esc(l["note"])) if l["note"] else ""),
-            esc(l["dotted"]), l["qty"],
-            esc("₪%.2f" % l["unit_price"]) if l["unit_price"] is not None else "–",
-            esc("₪%.2f" % l["line_total"]) if l["line_total"] is not None else "–",
-            esc(l["location"]), esc(stock)))
-    warn = "" if d["all_in_stock"] else (
-        "#block(fill: rgb(\"#fdecea\"), inset: 6pt, radius: 3pt)[*Not all items are in stock at this branch.* "
-        "Check the rows marked ⚠ or ✗ before you drive.]\n")
-    return """#set page(paper: "a4", margin: 12mm)
-#set text(font: ("Noto Sans", "Noto Sans Hebrew", "DejaVu Sans"), size: 9pt)
-= %s
-IKEA #text(dir: rtl)[%s] (#text(dir: rtl)[%s]) \\
-Prices and stock checked %s (stock is per branch and can be a day old).
-%s
-#table(
-  columns: (auto, 1fr, auto, auto, auto, auto, auto, auto),
+def row_typst(l):
+    he = " ".join(x for x in [l["type_name"], l["measure"]] if x)
+    en = l.get("label_en") or (l["name"] or "")
+    label_typ = "*%s*" % esc(en) + (("\\ #text(dir: rtl)[%s]" % esc(he)) if he else "")
+    if l["note"]:
+        label_typ += "\\ #text(size: 7pt, fill: gray)[%s]" % esc(l["note"])
+    stock = "%s (%s)" % (STATUS[l["status"]], l["store_qty"] if l["store_qty"] is not None else "–")
+    if l["restock"]:
+        stock += " · restock " + l["restock"]
+    if l["status"] != "OK" and l.get("other_branches"):
+        stock += " · elsewhere: " + ", ".join("%s %d" % (o["store"], o["quantity"]) for o in l["other_branches"][:3])
+    return "[☐], [%s], [%s], [%d], [%s], [%s], [%s], [%s]," % (
+        label_typ, esc(l["dotted"]), l["qty"],
+        esc("₪%.2f" % l["unit_price"]) if l["unit_price"] is not None else "–",
+        esc("₪%.2f" % l["line_total"]) if l["line_total"] is not None else "–",
+        esc(l["location"]), esc(stock).replace("\\#", "#"))
+
+
+TABLE = """#table(
+  columns: (auto, 1fr, auto, auto, auto, auto, auto, 1.2fr),
   inset: 4pt, stroke: 0.4pt + gray,
   [], [*Item*], [*Article*], [*Qty*], [*Unit*], [*Line*], [*Aisle-bin*], [*Stock*],
 %s
 )
-#align(right)[*Total: ₪%.2f*]
-#text(size: 7pt, fill: gray)[Self-serve items show aisle-bin; others are collected in the market hall or at full-serve. Article numbers are what the checkout and the warehouse use.]
-""" % (esc(d["title"]), esc(d["store"]["name"]), esc(d["store"]["address"] or ""), esc(d["generated"]),
-       warn, "\n".join("  " + r for r in rows), d["total_ils"])
+"""
+
+
+def to_typst(d):
+    main = [l for l in d["lines"] if not l.get("substitute_for")]
+    subs = [l for l in d["lines"] if l.get("substitute_for")]
+    body = TABLE % "\n".join("  " + row_typst(l) for l in main)
+    body += "#align(right)[*Total: ₪%.2f*]\n" % d["total_ils"]
+    if subs:
+        by = {l["item_no"]: l for l in main}
+        body += "\n== Substitutes (only if the first choice is short)\n"
+        body += TABLE % "\n".join("  " + row_typst(dict(l, note=("instead of %s. " % ((by.get(l["substitute_for"]) or {}).get("label_en") or l["substitute_for"])) + (l["note"] or ""))) for l in subs)
+    return HEAD % (esc(d["title"]), esc(STORE_EN.get(d["store"]["code"], d["store"]["name"])), esc(d["store"]["address"] or ""), esc(d["generated"]),
+                   "" if d["all_in_stock"] else WARN) + body + FOOT
+
+
+WARN = ("#block(fill: rgb(\"#fdecea\"), inset: 6pt, radius: 3pt)[*Not all items are in stock at this branch.* "
+        "Check the rows marked ⚠ or ✗, the other branches listed, and the substitutes.]\n")
+HEAD = """#set page(paper: "a4", margin: 12mm)
+#set text(font: ("Noto Sans", "Noto Sans Hebrew", "DejaVu Sans"), size: 9pt)
+= %s
+IKEA %s · #text(dir: rtl)[%s] \\
+Prices and stock checked %s (stock is per branch and can be a day old).
+%s
+"""
+FOOT = """#text(size: 7pt, fill: gray)[Item names: English from IKEA's product URL, Hebrew from the Israeli site. Self-serve items show aisle-bin; others are collected in the market hall or at the full-serve counter. Article numbers are what the checkout and the warehouse use.]
+"""
 
 
 def main():
